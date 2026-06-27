@@ -1,21 +1,23 @@
-"""Auto-fill and submit Wellfound job applications for matched jobs."""
+"""Auto-fill and submit Wellfound job applications."""
 
 import asyncio
 from typing import Any, Callable
 
 from playwright.async_api import Page
 
-from utils import (
+from wellfound_agent.browser.session import (
     create_browser_context,
     ensure_logged_in,
+    navigate_wellfound,
+)
+from wellfound_agent.notify.service import notify_job_applied
+from wellfound_agent.storage.jobs import (
     extract_job_id,
     is_job_applied,
     load_applied_jobs,
     log_applied_job,
-    navigate_wellfound,
 )
 
-# Optional note sent with profile-based applications
 COVER_NOTE = (
     "Hi — I'm a Generative AI Engineer with production experience in Python, "
     "FastAPI, LangChain, RAG, and LLM systems. Excited about this role and happy "
@@ -35,11 +37,6 @@ async def _is_external_apply_only(page: Page) -> bool:
 
 
 async def _is_already_applied(page: Page) -> bool:
-    """
-    Check if THIS job was already applied to.
-
-    Do NOT match the sidebar nav link "Applied" — only the job's apply button/state.
-    """
     return await page.evaluate(
         """() => {
             const applyButtons = [...document.querySelectorAll('button.styles_applyButton__7gnpI')];
@@ -105,10 +102,6 @@ async def _submit_application(page: Page) -> bool:
 
 
 async def apply_to_job(page: Page, job: dict[str, Any], applied_jobs_log: list) -> tuple[bool, str]:
-    """
-    Wellfound profile-based apply: Apply → Send application.
-    Returns (success, reason).
-    """
     url = job.get("url", "")
     if not url:
         return False, "no URL"
@@ -145,8 +138,6 @@ async def apply_to_jobs(
     skip_applied: bool = True,
     on_applied: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    from notifier import notify_job_applied
-
     applied_jobs_log = load_applied_jobs()
     successful: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []

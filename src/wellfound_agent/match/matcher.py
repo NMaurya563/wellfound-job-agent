@@ -1,4 +1,4 @@
-"""Match scraped jobs against resume using local Ollama (Llama 3.1)."""
+"""Match scraped jobs against resume using local Ollama."""
 
 import json
 import re
@@ -6,9 +6,9 @@ from typing import Any
 
 import ollama
 
-from config import MATCH_THRESHOLD, OLLAMA_MODEL, RESUME_PATH, SCRAPED_JOBS_PATH
-from job_filter import filter_technical_jobs
-from utils import load_resume
+from wellfound_agent.config import MATCH_THRESHOLD, OLLAMA_MODEL, SCRAPED_JOBS_PATH
+from wellfound_agent.match.filter import filter_technical_jobs
+from wellfound_agent.storage.resume import load_resume
 
 SCORE_PATTERN = re.compile(r"(?:score|rating)[:\s]*(\d+(?:\.\d+)?)", re.IGNORECASE)
 JSON_SCORE_PATTERN = re.compile(r'"score"\s*:\s*(\d+(?:\.\d+)?)')
@@ -103,12 +103,12 @@ def match_jobs(
     if jobs is None:
         if not SCRAPED_JOBS_PATH.exists():
             raise FileNotFoundError(
-                f"No scraped jobs found at {SCRAPED_JOBS_PATH}. Run scraper.py first."
+                f"No scraped jobs found at {SCRAPED_JOBS_PATH}. Run scrape first."
             )
         with SCRAPED_JOBS_PATH.open(encoding="utf-8") as f:
             jobs = json.load(f)
 
-    print(f"\nFiltering to technical roles only...")
+    print("\nFiltering to technical roles only...")
     jobs = filter_technical_jobs(jobs)
 
     if not jobs:

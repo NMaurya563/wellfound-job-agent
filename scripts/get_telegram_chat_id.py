@@ -5,8 +5,12 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-from config import TELEGRAM_BOT_TOKEN
+# Allow running without pip install -e .
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from wellfound_agent.config import TELEGRAM_BOT_TOKEN
 
 
 def main():

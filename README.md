@@ -15,19 +15,43 @@ On each run, the agent:
 
 ```text
 ┌─────────────┐     ┌──────────────┐     ┌─────────────┐     ┌──────────┐
-│  scraper    │ ──▶ │ job_filter + │ ──▶ │   applier   │ ──▶ │ notifier │
-│ (Playwright)│     │ job_matcher  │     │ (Playwright)│     │(Telegram)│
-└─────────────┘     │  (Ollama)    │     └─────────────┘     └──────────┘
-                    └──────────────┘
+│   scrape    │ ──▶ │    match     │ ──▶ │    apply    │ ──▶ │  notify  │
+│ (Playwright)│     │   (Ollama)   │     │ (Playwright)│     │(Telegram)│
+└─────────────┘     └──────────────┘     └─────────────┘     └──────────┘
                            ▲
                      resume.txt
 ```
 
+## Project structure
+
+```text
+wellfound-agent/
+├── src/wellfound_agent/       # Application package
+│   ├── cli.py                 # CLI entry (run, scrape, match, apply)
+│   ├── pipeline.py            # Full scrape → match → apply flow
+│   ├── config.py              # Settings and paths
+│   ├── browser/               # Playwright + Chrome session
+│   ├── scrape/                # Wellfound job scraping
+│   ├── match/                 # Title filter + Ollama scoring
+│   ├── apply/                 # Auto-submit applications
+│   ├── notify/                # Telegram + macOS alerts
+│   └── storage/               # Resume, applied jobs, eligibility
+├── scripts/
+│   ├── run.sh                 # Run the agent
+│   ├── setup_scheduler.sh     # Install hourly cron job
+│   └── get_telegram_chat_id.py
+├── data/                      # Runtime JSON (gitignored)
+├── logs/                      # Run logs (gitignored)
+├── resume.txt                 # Your resume (plain text)
+├── pyproject.toml
+└── requirements.txt
+```
+
 ## Requirements
 
-- **macOS** (tested on Mac; browser automation uses system Chrome)
+- **macOS** (browser automation uses system Chrome)
 - **Python 3.10+**
-- **Google Chrome** — Wellfound blocks Playwright’s bundled Chromium; real Chrome is required
+- **Google Chrome** — Wellfound blocks Playwright’s bundled Chromium
   ```bash
   brew install --cask google-chrome
   ```
@@ -37,195 +61,146 @@ On each run, the agent:
   brew services start ollama
   ollama pull llama3.1
   ```
-- A **Wellfound account** (you log in once; the session is saved)
+- A **Wellfound account** (log in once; session saved in `.wellfound_browser/`)
 
 ## Quick start
 
-### 1. Clone and install dependencies
+### 1. Install dependencies
 
 ```bash
 cd wellfound-agent
 pip install -r requirements.txt
+# optional: pip install -e .
 playwright install chromium   # optional fallback; Chrome is preferred
 ```
 
-### 2. Add your resume and details
+### 2. Configure
 
-- Put your resume text in **`resume.txt`**
-- Edit **`config.py`** with your name, email, and phone
+- Put your resume in **`resume.txt`**
+- Edit applicant details in **`src/wellfound_agent/config.py`**
+- Copy **`.env.example`** → **`.env`** for Telegram (optional)
 
 ### 3. First run (interactive — required once)
 
-The first run opens Chrome so you can log in to Wellfound and pass any CAPTCHA. Your session is saved in `.wellfound_browser/` for future runs.
+Opens Chrome for Wellfound login and CAPTCHA if needed.
 
 ```bash
-python3 main.py
+./run.sh
+# or: python -m wellfound_agent run   (from project root with PYTHONPATH=src)
 ```
 
-When the browser opens:
-
-1. Log in to Wellfound if prompted
-2. Complete any verification/CAPTCHA if shown
-3. Press **Enter** in the terminal when the jobs page is visible
+When the browser opens, log in, complete any verification, then press **Enter** in the terminal.
 
 ### 4. Run again anytime
 
 ```bash
-python3 main.py
-# or
 ./run.sh
 ```
 
----
-
-## Configuration
-
-All main settings live in **`config.py`**:
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `SEARCH_LOCATIONS` | `India`, `Remote` | Locations to search in the Wellfound UI |
-| `SORT_ORDER` | `Most recent` | Sort dropdown on the jobs page |
-| `MAX_JOB_AGE_DAYS` | `2` | Only consider jobs posted within this many days |
-| `MATCH_THRESHOLD` | `5` | Minimum Ollama score (0–10) to apply |
-| `OLLAMA_MODEL` | `llama3.1` | Local model name |
-| `MAX_JOBS_PER_LOCATION` | `25` | Cap listings scraped per location |
-
-### Environment variables (optional)
-
-Create a `.env` file (copy from `.env.example`):
-
-| Variable | Description |
-|----------|-------------|
-| `TELEGRAM_BOT_TOKEN` | Bot token from [@BotFather](https://t.me/BotFather) |
-| `TELEGRAM_CHAT_ID` | Your Telegram chat ID |
-| `WELLFOUND_HEADLESS` | Set to `1` for headless browser (cron mode, after first login) |
-| `WELLFOUND_USE_CHROME` | Set to `0` to use Playwright Chromium (not recommended) |
-
-### Telegram setup (optional)
-
-```bash
-cp .env.example .env
-# 1. Create a bot via @BotFather on Telegram and copy the token into .env
-# 2. Open your bot in Telegram and send /start
-# 3. Get your chat ID:
-python3 get_telegram_chat_id.py
-# 4. Add TELEGRAM_CHAT_ID to .env
-```
-
----
-
 ## Usage
 
-### Full pipeline (recommended)
+### Commands
+
+| Command | Description |
+|---------|-------------|
+| `./run.sh` | Full pipeline (default) |
+| `./run.sh scrape` | Scrape jobs only → `data/scraped_jobs.json` |
+| `./run.sh match` | Score scraped jobs against resume |
+| `./run.sh apply` | Match + apply |
+
+Equivalent:
 
 ```bash
-python3 main.py
+PYTHONPATH=src python3 -m wellfound_agent run
 ```
 
-Runs scrape → match → apply in one go. Logs are written to `logs/run_YYYYMMDD_HHMMSS.log`.
+### Schedule hourly runs
 
-### Individual steps
-
-```bash
-python3 scraper.py        # Scrape jobs only → scraped_jobs.json
-python3 job_matcher.py    # Score scraped jobs against resume
-python3 applier.py        # Apply to matched jobs (runs matcher first)
-```
-
-### Schedule automatic runs
-
-Install an hourly cron job (runs headless using your saved browser session):
+Apply early when new jobs are posted:
 
 ```bash
-./setup_scheduler.sh
+./scripts/setup_scheduler.sh
 ```
 
 Useful commands:
 
 ```bash
-crontab -l                      # View scheduled jobs
-tail -f logs/cron.log           # Watch cron output
-WELLFOUND_HEADLESS=1 python3 main.py   # Test headless mode manually
+crontab -l
+tail -f logs/cron.log
+WELLFOUND_HEADLESS=1 ./run.sh    # test headless mode
 ```
 
-> **Note:** Complete one interactive `python3 main.py` run first so your Wellfound login is saved before enabling cron.
+> Complete one interactive `./run.sh` first so your Wellfound login is saved before enabling cron.
 
----
+### Telegram setup
+
+```bash
+cp .env.example .env
+python3 scripts/get_telegram_chat_id.py
+```
+
+## Configuration
+
+Settings in **`src/wellfound_agent/config.py`**:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `SEARCH_LOCATIONS` | `India`, `Remote` | Locations in the Wellfound UI |
+| `SORT_ORDER` | `Most recent` | Sort dropdown on the jobs page |
+| `MAX_JOB_AGE_DAYS` | `2` | Only jobs posted within N days |
+| `MATCH_THRESHOLD` | `5` | Minimum Ollama score (0–10) to apply |
+| `OLLAMA_MODEL` | `llama3.1` | Local model name |
+| `MAX_JOBS_PER_LOCATION` | `25` | Cap listings per location |
+
+Environment variables (`.env`):
+
+| Variable | Description |
+|----------|-------------|
+| `TELEGRAM_BOT_TOKEN` | Bot token from [@BotFather](https://t.me/BotFather) |
+| `TELEGRAM_CHAT_ID` | Your Telegram chat ID |
+| `WELLFOUND_HEADLESS` | `1` for headless browser (cron, after first login) |
+| `WELLFOUND_USE_CHROME` | `0` to use Playwright Chromium (not recommended) |
 
 ## How local LLM matching works
 
-The agent uses the [Ollama Python library](https://github.com/ollama/ollama-python) to talk to Ollama on `http://localhost:11434`. For each technical job, it sends your resume and the job description to **Llama 3.1** and asks for a JSON response:
+The [Ollama Python library](https://github.com/ollama/ollama-python) calls Ollama at `http://localhost:11434`. For each technical job, the agent sends your resume and job description to **Llama 3.1** and expects:
 
 ```json
 {"score": 7, "reason": "Strong Python and RAG experience match."}
 ```
 
-Jobs scoring at or above `MATCH_THRESHOLD` are passed to the applier. If Ollama is not running, those jobs get a score of 0 and are skipped.
-
----
-
-## Project structure
-
-| File | Purpose |
-|------|---------|
-| `main.py` | Orchestrates the full pipeline |
-| `scraper.py` | Scrapes Wellfound via Playwright + Chrome |
-| `job_filter.py` | Regex filter for technical job titles |
-| `job_matcher.py` | Ollama resume matching |
-| `applier.py` | Submits Wellfound applications |
-| `notifier.py` | Telegram and macOS notifications |
-| `utils.py` | Browser session, dedup, job age filtering |
-| `config.py` | Shared settings |
-| `resume.txt` | Your resume (plain text) |
-| `applied_jobs.json` | Jobs already applied to (auto-managed) |
-| `scraped_jobs.json` | Latest scrape results (auto-managed) |
-| `setup_scheduler.sh` | Installs hourly cron job |
-| `get_telegram_chat_id.py` | Helper for Telegram setup |
-
----
+Jobs at or above `MATCH_THRESHOLD` are passed to the applier.
 
 ## Troubleshooting
 
 ### Scraper finds 0 jobs
 
-Wellfound uses **DataDome** bot protection. Common fixes:
-
-1. Ensure **Google Chrome** is installed (not just Playwright Chromium)
-2. Run interactively (not headless) and complete any CAPTCHA
-3. Reset a bad browser session:
+1. Ensure **Google Chrome** is installed
+2. Run interactively and complete any CAPTCHA
+3. Reset browser session:
    ```bash
    rm -rf .wellfound_browser
-   python3 scraper.py
+   ./run.sh scrape
    ```
 
 ### Ollama errors
 
 ```bash
 brew services start ollama
-ollama list          # confirm llama3.1 is installed
 ollama pull llama3.1
 ```
 
 ### Cron runs but nothing happens
 
 - Log in once interactively before enabling cron
-- Check `logs/cron.log` for errors
-- On macOS, cron may need Full Disk Access for Terminal if browser launch fails
-
-### Applications not submitting
-
-Some listings are **external apply only** (redirect to company site) — the agent skips these. Others may need fields the agent cannot fill (e.g. custom questions or resume upload). Check the terminal output and `applied_jobs.json` for what succeeded.
-
----
+- Check `logs/cron.log`
+- On macOS, cron may need Full Disk Access for Terminal
 
 ## Important notes
 
-- **Use responsibly.** Automating job applications may violate Wellfound’s terms of service. This tool is for personal use at your own risk.
-- **Review matches.** The LLM is a helper, not a guarantee — scores can be wrong. Adjust `MATCH_THRESHOLD` or run `job_matcher.py` alone to inspect scores before applying.
-- **Your data stays local.** Resume, browser session, and applied-job history are stored only on your machine. Only Telegram notifications (if configured) leave your Mac.
-
----
+- **Use responsibly.** Automating applications may violate Wellfound’s terms of service.
+- **Review matches.** Adjust `MATCH_THRESHOLD` or run `./run.sh match` to inspect scores before applying.
+- **Data stays local.** Resume, browser session, and job history live on your machine.
 
 ## License
 

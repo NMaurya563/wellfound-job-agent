@@ -1,7 +1,9 @@
 .wellfound_browser/
 __pycache__/
 *.pyc
+*.egg-info/
+.venv/
+venv/
 logs/
-scraped_jobs.json
-applied_jobs.json
+data/*.json
 .env

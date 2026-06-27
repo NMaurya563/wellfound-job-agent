@@ -3,7 +3,6 @@
 import re
 from typing import Any
 
-# Hard reject — never apply to these even if LLM scores high
 EXCLUDE_TITLE_PATTERNS = [
     r"content writer",
     r"creative writer",
@@ -30,13 +29,12 @@ EXCLUDE_TITLE_PATTERNS = [
     r"cx analytics",
     r"business development",
     r"marketing manager",
-    r"product manager",  # unless user wants PM — exclude for now
+    r"product manager",
     r"designer",
     r"ux designer",
     r"ui designer",
 ]
 
-# Must match at least one to be considered technical
 INCLUDE_TITLE_PATTERNS = [
     r"software engineer",
     r"software developer",
@@ -72,7 +70,6 @@ INCLUDE_TITLE_PATTERNS = [
 
 
 def is_technical_role(job: dict[str, Any]) -> bool:
-    """Return True only for software/AI/engineering roles."""
     title = job.get("title", "").lower()
 
     for pattern in EXCLUDE_TITLE_PATTERNS:
@@ -87,7 +84,6 @@ def is_technical_role(job: dict[str, Any]) -> bool:
 
 
 def filter_technical_jobs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only technical roles; log what was skipped."""
     kept = []
     skipped = 0
     for job in jobs:

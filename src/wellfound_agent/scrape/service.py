@@ -1,4 +1,4 @@
-"""Scrape recent Wellfound jobs (no role filter) sorted by Most recent."""
+"""Scrape recent Wellfound jobs sorted by Most recent."""
 
 import asyncio
 import json
@@ -7,14 +7,19 @@ from typing import Any
 
 from playwright.async_api import Page
 
-from config import (
+from wellfound_agent.browser.session import (
+    create_browser_context,
+    ensure_logged_in,
+    navigate_wellfound,
+)
+from wellfound_agent.config import (
     MAX_JOBS_PER_LOCATION,
     PAGE_LOAD_DELAY_SEC,
     SCRAPED_JOBS_PATH,
     SEARCH_LOCATIONS,
     SORT_ORDER,
 )
-from utils import create_browser_context, ensure_logged_in, navigate_wellfound
+from wellfound_agent.storage.jobs import ensure_data_dir
 
 JOBS_URL = "https://wellfound.com/jobs"
 _SELECT_ALL = "Meta+A" if sys.platform == "darwin" else "Control+A"
@@ -44,14 +49,14 @@ EXTRACT_JOBS_JS = """
         const postedMatch = card.innerText.match(/POSTED [A-Z0-9 ]+/i);
         const cardText = card.innerText || '';
         const isRemote = /remote only|remote •|• remote|\\bremote\\b/i.test(cardText);
-        const applyOnWellfound = /apply on wellfound/i.test(cardText);
+        const isExternalApply = /apply on (the )?company|company'?s website/i.test(cardText);
         return {
             title,
             company,
             url: link ? link.href.split('?')[0] : '',
             posted_label: postedMatch ? postedMatch[0].toUpperCase() : '',
             is_remote: isRemote,
-            apply_on_wellfound: applyOnWellfound,
+            apply_on_wellfound: !isExternalApply,
         };
     };
 
@@ -163,7 +168,6 @@ async def _fill_location(page: Page, location: str) -> None:
 
 
 async def _clear_role_filter(page: Page) -> None:
-    """Remove any role/keyword filter — fetch all job types."""
     role = page.locator(".styles_roleWrapper__e5l9z").first
     if await role.count() == 0:
         return
@@ -191,7 +195,6 @@ async def _set_sort_order(page: Page, sort_label: str) -> None:
 
 
 async def _run_recent_jobs_search(page: Page, location: str) -> None:
-    """Open /jobs with no role filter, location set, sorted by Most recent."""
     await navigate_wellfound(page, JOBS_URL)
     print(f"  Location: {location} | Sort: {SORT_ORDER} | No role filter")
     await _clear_role_filter(page)
@@ -201,10 +204,9 @@ async def _run_recent_jobs_search(page: Page, location: str) -> None:
 
 
 async def _scrape_location(page: Page, location: str) -> list[dict[str, Any]]:
-    """Scrape one location's recent job listings."""
     print(f"\nFetching recent jobs — {location}...")
     await _run_recent_jobs_search(page, location)
-    jobs = await _extract_jobs_from_page(page)
+    jobs = await page.evaluate(EXTRACT_JOBS_JS)
 
     result_count = await page.evaluate(
         """() => {
@@ -223,7 +225,6 @@ async def _scrape_location(page: Page, location: str) -> list[dict[str, Any]]:
 
 
 def _filter_wellfound_apply(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only jobs that accept Apply on Wellfound (skip external-only listings)."""
     kept = []
     skipped = 0
     for job in jobs:
@@ -235,10 +236,6 @@ def _filter_wellfound_apply(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if skipped:
         print(f"  Filtered out {skipped} external-apply-only jobs")
     return kept
-
-
-async def _extract_jobs_from_page(page: Page) -> list[dict[str, Any]]:
-    return await page.evaluate(EXTRACT_JOBS_JS)
 
 
 async def _fetch_job_description(page: Page, job: dict[str, Any]) -> str:
@@ -264,11 +261,7 @@ async def _fetch_job_description(page: Page, job: dict[str, Any]) -> str:
 
 
 async def scrape_wellfound_jobs(fetch_descriptions: bool = True) -> list[dict[str, Any]]:
-    """
-    Scrape recent jobs for each configured location (India + Remote).
-
-    No role/keyword filter — uses Most recent sort only.
-    """
+    """Scrape recent jobs for each configured location (India + Remote)."""
     playwright, context = await create_browser_context(headless=False)
     all_jobs: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -311,7 +304,7 @@ async def scrape_wellfound_jobs(fetch_descriptions: bool = True) -> list[dict[st
 
 
 def save_scraped_jobs(jobs: list[dict[str, Any]], path=SCRAPED_JOBS_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_data_dir()
     with path.open("w", encoding="utf-8") as f:
         json.dump(jobs, f, indent=2, ensure_ascii=False)
 
@@ -321,11 +314,3 @@ async def scrape_and_save() -> list[dict[str, Any]]:
     save_scraped_jobs(jobs)
     print(f"\nScraped {len(jobs)} jobs total. Saved to {SCRAPED_JOBS_PATH}")
     return jobs
-
-
-if __name__ == "__main__":
-    jobs = asyncio.run(scrape_and_save())
-    for job in jobs:
-        posted = job.get("posted_label") or "unknown date"
-        loc = "remote" if job.get("remote") else job.get("search_location", "")
-        print(f"- [{job['job_id']}] {job['title']} @ {job['company']} ({posted}, {loc})")

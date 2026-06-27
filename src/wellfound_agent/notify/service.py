@@ -1,7 +1,6 @@
-"""Send notifications via Telegram (and optional macOS banner)."""
+"""Telegram and macOS notifications."""
 
 import json
-import os
 import subprocess
 import sys
 import urllib.error
@@ -10,12 +9,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from config import NAME, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+from wellfound_agent.config import NAME, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
 
 @dataclass
 class RunSummary:
-    status: str = "success"  # success | no_new_jobs | no_matches | error
+    status: str = "success"
     scraped: int = 0
     new_jobs: int = 0
     matched: int = 0
@@ -53,7 +52,7 @@ class RunSummary:
             return f"Checked {self.scraped} listings — nothing new to apply to."
 
         if self.status == "no_matches":
-            return f"Found {self.new_jobs} recent jobs — none matched (threshold 4+)."
+            return f"Found {self.new_jobs} recent jobs — none matched (threshold 5+)."
 
         return f"Scraped {self.scraped}, matched {self.matched}, applied {self.applied}."
 
@@ -118,14 +117,11 @@ def _send_macos_notification(title: str, message: str) -> bool:
 
 
 def _send_telegram(text: str) -> bool:
-    token = TELEGRAM_BOT_TOKEN
-    chat_id = TELEGRAM_CHAT_ID
-
-    if not token or not chat_id:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return False
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({"chat_id": chat_id, "text": text[:4096]}).encode("utf-8")
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = json.dumps({"chat_id": TELEGRAM_CHAT_ID, "text": text[:4096]}).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,
@@ -150,7 +146,6 @@ def _send_telegram(text: str) -> bool:
 
 
 def notify_job_applied(job: dict[str, Any]) -> None:
-    """Instant Telegram ping when a single application succeeds."""
     score = job.get("match_score", "?")
     title = job.get("title", "Job")
     company = job.get("company", "")
@@ -168,7 +163,6 @@ def notify_job_applied(job: dict[str, Any]) -> None:
 
 
 def send_run_summary(summary: RunSummary) -> None:
-    """Send final summary via Telegram after the full run."""
     print("\n── Sending notification ──")
     title = summary.title()
     body = summary.body()
