@@ -1,0 +1,193 @@
+"""Auto-fill and submit Wellfound job applications for matched jobs."""
+
+import asyncio
+from typing import Any, Callable
+
+from playwright.async_api import Page
+
+from utils import (
+    create_browser_context,
+    ensure_logged_in,
+    extract_job_id,
+    is_job_applied,
+    load_applied_jobs,
+    log_applied_job,
+    navigate_wellfound,
+)
+
+# Optional note sent with profile-based applications
+COVER_NOTE = (
+    "Hi — I'm a Generative AI Engineer with production experience in Python, "
+    "FastAPI, LangChain, RAG, and LLM systems. Excited about this role and happy "
+    "to share more about my work."
+)
+
+
+async def _is_external_apply_only(page: Page) -> bool:
+    return await page.evaluate(
+        """() => {
+            const t = document.body.innerText.toLowerCase();
+            return t.includes("company's website")
+                || t.includes("apply on company")
+                || t.includes("apply on the company");
+        }"""
+    )
+
+
+async def _is_already_applied(page: Page) -> bool:
+    """
+    Check if THIS job was already applied to.
+
+    Do NOT match the sidebar nav link "Applied" — only the job's apply button/state.
+    """
+    return await page.evaluate(
+        """() => {
+            const applyButtons = [...document.querySelectorAll('button.styles_applyButton__7gnpI')];
+            for (const btn of applyButtons) {
+                const text = btn.innerText.trim().toLowerCase();
+                if (text.includes('applied') || text.includes('✓')) return true;
+            }
+            const header = document.querySelector('h1, h2, [class*="jobTitle"]');
+            const section = header?.closest('div')?.parentElement || document.body;
+            const sectionText = section.innerText || '';
+            if (/✓\\s*applied/i.test(sectionText)) return true;
+            if (/you applied/i.test(sectionText.toLowerCase())) return true;
+            return false;
+        }"""
+    )
+
+
+async def _click_apply_button(page: Page) -> bool:
+    locators = [
+        page.locator("button.styles_applyButton__7gnpI").filter(has_text="Apply").first,
+        page.get_by_role("button", name="Apply", exact=True).first,
+    ]
+    for loc in locators:
+        try:
+            if await loc.count() > 0 and await loc.is_visible():
+                text = (await loc.inner_text()).lower()
+                if "applied" in text:
+                    return False
+                await loc.click()
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _fill_cover_note(page: Page) -> None:
+    try:
+        note = page.locator('textarea[name="userNote"]').first
+        if await note.count() > 0 and await note.is_visible():
+            await note.fill(COVER_NOTE)
+    except Exception:
+        pass
+
+
+async def _submit_application(page: Page) -> bool:
+    await page.wait_for_timeout(2000)
+    await _fill_cover_note(page)
+
+    locators = [
+        page.get_by_role("button", name="Send application", exact=False),
+        page.locator('button:has-text("Send application")'),
+        page.get_by_role("button", name="Apply now", exact=False),
+    ]
+    for loc in locators:
+        try:
+            if await loc.count() > 0 and await loc.first.is_visible():
+                await loc.first.click()
+                await page.wait_for_timeout(3000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def apply_to_job(page: Page, job: dict[str, Any], applied_jobs_log: list) -> tuple[bool, str]:
+    """
+    Wellfound profile-based apply: Apply → Send application.
+    Returns (success, reason).
+    """
+    url = job.get("url", "")
+    if not url:
+        return False, "no URL"
+
+    print(f"\n  Applying: {job.get('title')} @ {job.get('company')}")
+
+    try:
+        await navigate_wellfound(page, url)
+
+        if await _is_external_apply_only(page):
+            return False, "external apply only (company website)"
+
+        if await _is_already_applied(page):
+            log_applied_job(job, job.get("match_score", 0), applied_jobs_log)
+            return True, "already applied"
+
+        if not await _click_apply_button(page):
+            return False, "Apply button not found"
+
+        if not await _submit_application(page):
+            return False, "Send application button not found"
+
+        if await _is_already_applied(page):
+            return True, "submitted"
+
+        return False, "could not confirm submission"
+
+    except Exception as exc:
+        return False, str(exc)
+
+
+async def apply_to_jobs(
+    jobs: list[dict[str, Any]],
+    skip_applied: bool = True,
+    on_applied: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    from notifier import notify_job_applied
+
+    applied_jobs_log = load_applied_jobs()
+    successful: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+
+    jobs_to_apply = []
+    for job in jobs:
+        job_id = job.get("job_id") or extract_job_id(job.get("url", ""))
+        if not job_id:
+            continue
+        job["job_id"] = job_id
+        if skip_applied and is_job_applied(job_id, applied_jobs_log):
+            print(f"  Skip (already in log): {job.get('title')}")
+            continue
+        jobs_to_apply.append(job)
+
+    if not jobs_to_apply:
+        print("  No new jobs to apply to.")
+        return successful, failed
+
+    playwright, context = await create_browser_context(headless=False)
+    try:
+        page = context.pages[0] if context.pages else await context.new_page()
+        await ensure_logged_in(page)
+
+        for job in jobs_to_apply:
+            success, reason = await apply_to_job(page, job, applied_jobs_log)
+            if success:
+                if not is_job_applied(job["job_id"], applied_jobs_log):
+                    log_applied_job(job, job.get("match_score", 0), applied_jobs_log)
+                successful.append(job)
+                print(f"    ✓ {reason}")
+                (on_applied or notify_job_applied)(job)
+            else:
+                job["fail_reason"] = reason
+                failed.append(job)
+                print(f"    ✗ {reason}")
+            await asyncio.sleep(2)
+
+    finally:
+        await context.close()
+        await playwright.stop()
+
+    print(f"\n  Applied: {len(successful)}/{len(jobs_to_apply)}")
+    return successful, failed

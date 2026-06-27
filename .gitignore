@@ -1,0 +1,7 @@
+.wellfound_browser/
+__pycache__/
+*.pyc
+logs/
+scraped_jobs.json
+applied_jobs.json
+.env
