@@ -17,6 +17,7 @@ from wellfound_agent.config import (
     PAGE_LOAD_DELAY_SEC,
     SCRAPED_JOBS_PATH,
     SEARCH_LOCATIONS,
+    SEARCH_ROLES,
     SORT_ORDER,
 )
 from wellfound_agent.storage.jobs import ensure_data_dir
@@ -167,6 +168,31 @@ async def _fill_location(page: Page, location: str) -> None:
     await page.wait_for_timeout(1500)
 
 
+async def _fill_role_filter(page: Page, role_query: str) -> None:
+    role_input_selectors = [
+        ".styles_roleWrapper__e5l9z",
+        "input[placeholder*='role']",
+        "input[placeholder*='Role']",
+        "input[name='role']",
+    ]
+    for selector in role_input_selectors:
+        role = page.locator(selector).first
+        if await role.count() == 0:
+            continue
+        try:
+            await role.click()
+            await page.wait_for_timeout(300)
+            await page.keyboard.press(_SELECT_ALL)
+            await page.keyboard.press("Backspace")
+            await page.keyboard.type(role_query, delay=30)
+            await page.wait_for_timeout(800)
+            await page.keyboard.press("Enter")
+            await page.wait_for_timeout(1200)
+            return
+        except Exception:
+            continue
+
+
 async def _clear_role_filter(page: Page) -> None:
     role = page.locator(".styles_roleWrapper__e5l9z").first
     if await role.count() == 0:
@@ -194,10 +220,14 @@ async def _set_sort_order(page: Page, sort_label: str) -> None:
     await page.wait_for_timeout(2500)
 
 
-async def _run_recent_jobs_search(page: Page, location: str) -> None:
+async def _run_recent_jobs_search(page: Page, location: str, role_query: str | None = None) -> None:
     await navigate_wellfound(page, JOBS_URL)
-    print(f"  Location: {location} | Sort: {SORT_ORDER} | No role filter")
-    await _clear_role_filter(page)
+    role_label = role_query or "No role filter"
+    print(f"  Location: {location} | Sort: {SORT_ORDER} | Role: {role_label}")
+    if role_query:
+        await _fill_role_filter(page, role_query)
+    else:
+        await _clear_role_filter(page)
     await _fill_location(page, location)
     await _set_sort_order(page, SORT_ORDER)
     await page.wait_for_timeout(PAGE_LOAD_DELAY_SEC * 1000)
@@ -205,23 +235,39 @@ async def _run_recent_jobs_search(page: Page, location: str) -> None:
 
 async def _scrape_location(page: Page, location: str) -> list[dict[str, Any]]:
     print(f"\nFetching recent jobs — {location}...")
-    await _run_recent_jobs_search(page, location)
-    jobs = await page.evaluate(EXTRACT_JOBS_JS)
 
-    result_count = await page.evaluate(
-        """() => {
-            const m = document.body.innerText.match(/(\\d+) results/);
-            return m ? parseInt(m[1], 10) : null;
-        }"""
-    )
-    print(f"  → {len(jobs)} listings ({result_count or '?'} total results)")
+    roles_to_try = SEARCH_ROLES or [""]
+    collected_jobs: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
 
-    for job in jobs:
-        job["search_location"] = location
-        if location.lower() == "remote":
-            job["remote"] = True
+    for index, role in enumerate(roles_to_try, start=1):
+        role_label = role or "all roles"
+        print(f"\n  Trying role {index}/{len(roles_to_try)}: {role_label}")
+        await _run_recent_jobs_search(page, location, role or None)
+        jobs = await page.evaluate(EXTRACT_JOBS_JS)
 
-    return jobs[:MAX_JOBS_PER_LOCATION]
+        result_count = await page.evaluate(
+            """() => {
+                const m = document.body.innerText.match(/(\\d+) results/);
+                return m ? parseInt(m[1], 10) : null;
+            }"""
+        )
+        print(f"  → {len(jobs)} listings ({result_count or '?'} total results)")
+
+        for job in jobs:
+            job["search_location"] = location
+            job["search_role"] = role_label
+            if location.lower() == "remote":
+                job["remote"] = True
+            if job.get("job_id") and job["job_id"] not in seen_ids:
+                seen_ids.add(job["job_id"])
+                collected_jobs.append(job)
+
+        if len(collected_jobs) >= MAX_JOBS_PER_LOCATION:
+            print(f"  Reached target of {MAX_JOBS_PER_LOCATION} jobs")
+            break
+
+    return collected_jobs[:MAX_JOBS_PER_LOCATION]
 
 
 def _filter_wellfound_apply(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:

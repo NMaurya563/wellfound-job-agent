@@ -7,6 +7,17 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _parse_csv_env(key: str, default: str = "") -> list[str]:
+    raw_value = os.environ.get(key, default)
+    if not raw_value:
+        return []
+    return [
+        item.strip().strip('"').strip("'")
+        for item in raw_value.split(",")
+        if item.strip()
+    ]
+
+
 def _load_dotenv() -> None:
     env_path = PROJECT_ROOT / ".env"
     if not env_path.exists():
@@ -22,20 +33,23 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 # Applicant details
-NAME = "Akash Uppala"
-EMAIL = "uppalaakash2004@gmail.com"
-PHONE = "8688965399"
+NAME = "Anurag Kumar"
+EMAIL = "singhanurag1309@gmail.com"
+PHONE = "9719877462"
 
-# Search — locations + Most recent sort (no role/keyword filter)
-SEARCH_LOCATIONS = ["India", "Remote"]
+# Search — locations + Most recent sort
+SEARCH_LOCATIONS = _parse_csv_env("SEARCH_LOCATIONS", "India,Remote") or ["India", "Remote"]
 SORT_ORDER = "Most recent"
+SEARCH_ROLES = _parse_csv_env("SEARCH_ROLES", "")
+SEARCH_ROLE_QUERY = os.environ.get("SEARCH_ROLE_QUERY", ", ".join(SEARCH_ROLES))
 
 # Only consider jobs posted within this many days
 MAX_JOB_AGE_DAYS = 2
 
 # Matching — technical roles only; lenient on experience, strict on domain
 MATCH_THRESHOLD = 5
-OLLAMA_MODEL = "llama3.1"
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.1")
+CANDIDATE_EXPERIENCE_YEARS = float(os.environ.get("CANDIDATE_EXPERIENCE_YEARS", "1"))
 
 # Scraper limits (per location search)
 MAX_JOBS_PER_LOCATION = 25

@@ -3,6 +3,7 @@
 import asyncio
 from typing import Any, Callable
 
+import ollama
 from playwright.async_api import Page
 
 from wellfound_agent.browser.session import (
@@ -10,6 +11,7 @@ from wellfound_agent.browser.session import (
     ensure_logged_in,
     navigate_wellfound,
 )
+from wellfound_agent.config import OLLAMA_MODEL
 from wellfound_agent.notify.service import notify_job_applied
 from wellfound_agent.storage.jobs import (
     extract_job_id,
@@ -17,6 +19,7 @@ from wellfound_agent.storage.jobs import (
     load_applied_jobs,
     log_applied_job,
 )
+from wellfound_agent.storage.resume import load_resume
 
 COVER_NOTE = (
     "Hi — I'm a Generative AI Engineer with production experience in Python, "
@@ -47,7 +50,7 @@ async def _is_already_applied(page: Page) -> bool:
             const header = document.querySelector('h1, h2, [class*="jobTitle"]');
             const section = header?.closest('div')?.parentElement || document.body;
             const sectionText = section.innerText || '';
-            if (/✓\\s*applied/i.test(sectionText)) return true;
+            if (/✓\\\\s*applied/i.test(sectionText)) return true;
             if (/you applied/i.test(sectionText.toLowerCase())) return true;
             return false;
         }"""
@@ -72,18 +75,59 @@ async def _click_apply_button(page: Page) -> bool:
     return False
 
 
-async def _fill_cover_note(page: Page) -> None:
+def generate_cover_note(job: dict[str, Any], resume: str | None = None) -> str:
+    prompt = f"""You are writing a short cover note for a job application.
+Write one concise professional paragraph (60-90 words) explaining why the candidate is a good fit for the role.
+Use the resume details only. Do not mention that you are an AI. Do not include bullets or markdown.
+Return only the cover note text.
+
+RESUME:
+{resume or load_resume()}
+
+JOB TITLE: {job.get('title', 'Unknown')}
+COMPANY: {job.get('company', 'Unknown')}
+DESCRIPTION:
+{job.get('description', '')[:4000]}
+"""
+
     try:
-        note = page.locator('textarea[name="userNote"]').first
-        if await note.count() > 0 and await note.is_visible():
-            await note.fill(COVER_NOTE)
+        response = ollama.chat(
+            model=OLLAMA_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        note = response["message"]["content"].strip().strip('"').strip("'")
+        if note and len(note) > 20:
+            return note
+    except Exception as exc:
+        print(f"  Cover note generation failed: {exc}")
+
+    return COVER_NOTE
+
+
+async def _fill_cover_note(page: Page, job: dict[str, Any]) -> None:
+    try:
+        note = generate_cover_note(job)
+        selectors = [
+            'textarea[name="userNote"]',
+            'textarea[name="coverLetter"]',
+            'textarea[name="whyInterested"]',
+            'textarea[id*="note"]',
+            'textarea[placeholder*="interested"]',
+            'textarea[placeholder*="why"]',
+            'textarea',
+        ]
+        for selector in selectors:
+            field = page.locator(selector).first
+            if await field.count() > 0 and await field.is_visible():
+                await field.fill(note)
+                return
     except Exception:
         pass
 
 
-async def _submit_application(page: Page) -> bool:
+async def _submit_application(page: Page, job: dict[str, Any]) -> bool:
     await page.wait_for_timeout(2000)
-    await _fill_cover_note(page)
+    await _fill_cover_note(page, job)
 
     locators = [
         page.get_by_role("button", name="Send application", exact=False),
@@ -121,7 +165,7 @@ async def apply_to_job(page: Page, job: dict[str, Any], applied_jobs_log: list) 
         if not await _click_apply_button(page):
             return False, "Apply button not found"
 
-        if not await _submit_application(page):
+        if not await _submit_application(page, job):
             return False, "Send application button not found"
 
         if await _is_already_applied(page):
